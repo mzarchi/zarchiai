@@ -3,7 +3,6 @@ import { memberLogs } from '../schema.js';
 import { ADMIN_CHAT_ID } from '../lib/config.js';
 
 const TARGET_CHANNEL_ID = '@MohammadZarchi';
-
 const CREATED_UNIX = 1612969454;
 
 function daysAndHoursSinceCreation() {
@@ -15,7 +14,54 @@ function daysAndHoursSinceCreation() {
   return { days, hours };
 }
 
+function tehranDateTime(date = new Date()) {
+  const time = date.toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Tehran',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const day = date.toLocaleDateString('en-CA', {
+    timeZone: 'Asia/Tehran',
+  });
+  return { time, day };
+}
+
+async function forwardUserMessageToAdmin(message) {
+  const from = message.from;
+  const fullname = [from.first_name, from.last_name].filter(Boolean).join(' ') || '-';
+  const username = from.username ? `@${from.username}` : '-';
+  const { time, day } = tehranDateTime();
+
+  const notice =
+    `User ID: #ci${from.id}\n` +
+    `Fullname: ${fullname}\n` +
+    `Username: ${username}\n` +
+    `Time: ${time} (Tehran)\n` +
+    `Date: ${day}\n`;
+
+  try {
+    await api.sendMessage({
+      chat_id: ADMIN_CHAT_ID,
+      text: notice,
+    });
+    await api.forwardMessage({
+      chat_id: ADMIN_CHAT_ID,
+      from_chat_id: message.chat.id,
+      message_id: message.message_id,
+    });
+  } catch (err) {
+    console.error('Failed to forward user message to admin:', err);
+  }
+}
+
 export default async function (message) {
+  if (message.from && message.from.id !== ADMIN_CHAT_ID) {
+    await forwardUserMessageToAdmin(message);
+    return;
+  }
+
   if (message.from?.id !== ADMIN_CHAT_ID) return;
   if (typeof message.text !== 'string') return;
 
@@ -37,7 +83,7 @@ export default async function (message) {
   if (text === '/updatebio') {
     const { days, hours } = daysAndHoursSinceCreation();
 
-    const formattedDays = days.toLocaleString('en-US'); // 1,745
+    const formattedDays = days.toLocaleString('en-US');
     const uptime =
       hours === 0
         ? `${formattedDays} days`

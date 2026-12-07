@@ -1,8 +1,11 @@
 // tgcloud/handlers/chat_member.js
 import { api, db } from 'sdk';
-import { eq } from 'sdk/db';
+import { eq, and, isNull } from 'sdk/db';
 import { memberLogs } from '../schema.js';
 import { LOG_CHANNEL_ID } from '../lib/config.js';
+
+const MEMBER_STATUSES = ['member', 'administrator', 'creator', 'restricted'];
+const TARGET_CHANNEL = 'MohammadZarchi';
 
 function getTehranDateTime(dateInput = new Date()) {
   const date = new Intl.DateTimeFormat('en-CA', {
@@ -17,7 +20,7 @@ function getTehranDateTime(dateInput = new Date()) {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   }).format(dateInput);
 
   return { date, time };
@@ -34,50 +37,48 @@ function formatDuration(totalSeconds) {
   const hh = String(hours).padStart(2, '0');
   const mm = String(minutes).padStart(2, '0');
 
-  if (days > 0) {
-    return `${days}, ${hh}:${mm}`;
-  }
-  return `${hh}:${mm}`;
+  return days > 0 ? `${days}d ${hh}:${mm}` : `${hh}:${mm}`;
 }
 
 function profileKeyboard(userId) {
   return {
-    inline_keyboard: [
-      [
-        {
-          text: 'Show Profile',
-          url: `tg://user?id=${userId}`,
-        },
-      ],
-    ],
+    inline_keyboard: [[{ text: 'Show Profile', url: `tg://user?id=${userId}` }]],
   };
+}
+
+function buildNotice(title, { userId, fullName, username, time, date, channelUsername, durationText = '' }) {
+  return (
+    `${title}\n` +
+    `User ID: #ci${userId}\n` +
+    `Fullname: ${fullName}\n` +
+    `Username: ${username}\n` +
+    `Time: ${time} (Tehran)\n` +
+    `Date: ${date}\n` +
+    durationText +
+    `Channel: ${channelUsername}`
+  );
 }
 
 export default async function (chatMemberUpdated) {
   const { chat, old_chat_member, new_chat_member, date: eventUnix } = chatMemberUpdated;
 
-  if (chat.username !== 'MohammadZarchi') return;
+  if (chat.username !== TARGET_CHANNEL) return;
 
   const user = new_chat_member.user;
-  const oldStatus = old_chat_member.status;
-  const newStatus = new_chat_member.status;
+  const wasMember = MEMBER_STATUSES.includes(old_chat_member.status);
+  const isMember = MEMBER_STATUSES.includes(new_chat_member.status);
 
-  const wasMember = ['member', 'administrator', 'creator', 'restricted'].includes(oldStatus);
-  const isMember = ['member', 'administrator', 'creator', 'restricted'].includes(newStatus);
+  if (wasMember === isMember) return;
 
-  const fullName = [user.first_name, user.last_name]
-    .filter(Boolean)
-    .join(' ')
-    .trim() || 'no name';
-
+  const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim() || 'no name';
   const username = user.username ? `@${user.username}` : 'no username';
   const userId = String(user.id);
-  const channelUsername = chat.username ? `@${chat.username}` : 'private channel';
+  const channelUsername = `@${chat.username}`;
 
   const eventTime = new Date(eventUnix * 1000);
   const { date, time } = getTehranDateTime(eventTime);
-
   const replyMarkup = profileKeyboard(userId);
+  const info = { userId, fullName, username, time, date, channelUsername };
 
   if (!wasMember && isMember) {
     await db.insert(memberLogs).values({
@@ -85,68 +86,40 @@ export default async function (chatMemberUpdated) {
       join: eventTime,
     }).run();
 
-    const text =
-      `#Join Member Notice!\n` +
-      `User ID: #ci${userId}\n` +
-      `Fullname: ${fullName}\n` +
-      `Username: ${username}\n` +
-      `Time: ${time} (Tehran)\n` +
-      `Date: ${date}\n` +
-      `Channel: ${channelUsername}`;
-
     await api.sendMessage({
       chat_id: LOG_CHANNEL_ID,
-      text,
+      text: buildNotice('#Join Member Notice!', info),
       reply_markup: replyMarkup,
     });
+    return;
   }
 
   if (wasMember && !isMember) {
-    const rows = await db.select().from(memberLogs)
-      .where(eq(memberLogs.userId, userId))
+    const openRows = await db.select().from(memberLogs)
+      .where(and(eq(memberLogs.userId, userId), isNull(memberLogs.left)))
       .all();
 
-    const openRecords = rows
-      .filter((r) => r.left === null || r.left === undefined)
-      .sort((a, b) => new Date(b.join) - new Date(a.join));
+    const open = openRows
+      .filter((r) => r.join)
+      .sort((a, b) => new Date(b.join) - new Date(a.join))[0];
 
-    let durationText = '';
+    let durationText;
 
-    if (openRecords.length > 0) {
-      const open = openRecords[0];
-
+    if (open) {
       await db.update(memberLogs)
         .set({ left: eventTime })
         .where(eq(memberLogs.id, open.id))
         .run();
 
-      const joinedAt = new Date(open.join).getTime();
-      const leftAt = eventTime.getTime();
-      const durationSeconds = Math.floor((leftAt - joinedAt) / 1000);
-
+      const durationSeconds = Math.floor((eventTime.getTime() - new Date(open.join).getTime()) / 1000);
       durationText = `Duration: ${formatDuration(durationSeconds)}\n`;
     } else {
-      await db.insert(memberLogs).values({
-        userId,
-        left: eventTime,
-      }).run();
-
       durationText = `Duration: (no join record)\n`;
     }
 
-    const text =
-      `#Left Member Notice!\n` +
-      `User ID: #ci${userId}\n` +
-      `Fullname: ${fullName}\n` +
-      `Username: ${username}\n` +
-      `Time: ${time} (Tehran)\n` +
-      `Date: ${date}\n` +
-      durationText +
-      `Channel: ${channelUsername}`;
-
     await api.sendMessage({
       chat_id: LOG_CHANNEL_ID,
-      text,
+      text: buildNotice('#Left Member Notice!', { ...info, durationText }),
       reply_markup: replyMarkup,
     });
   }
