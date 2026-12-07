@@ -1,8 +1,10 @@
-import { api, db } from 'sdk';
+import { api, db, InputFile } from 'sdk';
 import { memberLogs } from '../schema.js';
+import { isNotNull } from 'sdk/db';
 import { ADMIN_CHAT_ID } from '../lib/config.js';
 
 const TARGET_CHANNEL_ID = '@MohammadZarchi';
+const BACKUP_CHANNEL_ID = -1005803999150;
 const CREATED_UNIX = 1612969454;
 
 function daysAndHoursSinceCreation() {
@@ -56,6 +58,39 @@ async function forwardUserMessageToAdmin(message) {
   }
 }
 
+async function sendDatabaseBackup() {
+  const rows = await db
+    .select()
+    .from(memberLogs)
+    .all();
+
+  const backup = {
+    version: 1,
+    backup_date: new Date().toISOString(),
+    tables: {
+      member_logs: rows,
+    },
+  };
+
+  const bytes = new TextEncoder().encode(
+    JSON.stringify(backup, null, 2)
+  );
+
+  const file = new InputFile(
+    bytes,
+    'member_logs_backup.json',
+    { type: 'application/json' }
+  );
+
+  await api.sendDocument({
+    chat_id: BACKUP_CHANNEL_ID,
+    document: file,
+    caption: `Database Backup\nRecords: ${rows.length}`,
+  });
+
+  return rows.length;
+}
+
 export default async function (message) {
   if (message.from && message.from.id !== ADMIN_CHAT_ID) {
     await forwardUserMessageToAdmin(message);
@@ -67,16 +102,72 @@ export default async function (message) {
 
   const text = message.text.trim();
 
+  if (text === '/backup') {
+    try {
+      const count = await sendDatabaseBackup();
+
+      await api.sendMessage({
+        chat_id: ADMIN_CHAT_ID,
+        text: `Backup sent successfully.\nRecords: ${count}`,
+      });
+    } catch (err) {
+      console.error('Backup failed:', err);
+
+      await api.sendMessage({
+        chat_id: ADMIN_CHAT_ID,
+        text: `Backup failed:\n${String(err)}`,
+      });
+    }
+    return;
+  }
+
   if (text === '/count') {
     const allRows = await db
       .select({ userId: memberLogs.userId })
       .from(memberLogs)
       .all();
+
     const uniqueUsers = new Set(allRows.map((r) => r.userId)).size;
+
     await api.sendMessage({
       chat_id: ADMIN_CHAT_ID,
       text: `Unique users in DB: ${uniqueUsers}\nTotal records: ${allRows.length}`,
     });
+    return;
+  }
+
+  if (text === '/cleanupleft') {
+    try {
+      const leftRows = await db
+        .select({ id: memberLogs.id })
+        .from(memberLogs)
+        .where(isNotNull(memberLogs.left))
+        .all();
+
+      if (leftRows.length === 0) {
+        await api.sendMessage({
+          chat_id: ADMIN_CHAT_ID,
+          text: 'No left records to delete.',
+        });
+        return;
+      }
+
+      await db.delete(memberLogs)
+        .where(isNotNull(memberLogs.left))
+        .run();
+
+      await api.sendMessage({
+        chat_id: ADMIN_CHAT_ID,
+        text: `Deleted ${leftRows.length} left record(s).`,
+      });
+    } catch (err) {
+      console.error('Cleanup failed:', err);
+
+      await api.sendMessage({
+        chat_id: ADMIN_CHAT_ID,
+        text: `Cleanup failed:\n${String(err)}`,
+      });
+    }
     return;
   }
 
@@ -99,6 +190,7 @@ export default async function (message) {
         chat_id: TARGET_CHANNEL_ID,
         description,
       });
+
       await api.sendMessage({
         chat_id: ADMIN_CHAT_ID,
         text: `Channel bio updated successfully.\n\n${description}`,
